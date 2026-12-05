@@ -127,6 +127,7 @@ import { SHOW_PRESENCE } from "../flags.ts";
 import { hasFeature, manualUrl, projectionOn, released, shopUrl, type Feature } from "../features.ts";
 import { searchIndex, searchItems, type SearchItem } from "../search.ts";
 import type { Shown } from "../voice/targets.ts";
+import { carDisplayCards } from "../car-display.ts";
 import { anyModule, moduleAlerts, moduleCards, moduleMenuSheets, modulePools, moduleRoomSheets, moduleScene, moduleSettings, modulesWithSettings, moduleVoice, moduleWatched, modulePopups, syncModules, type ModuleCard, type ModuleField, type ModuleHost, type ModuleSheet, type PlanCamera, type PopupSection, type ScenePiece, type SpokenAlert, type SpokenCar, type SpokenDevice, type SpokenOpening, type VoiceAnswer } from "../modules.ts";
 import { lineFlows, majorOnly, markerEmoji, markerPath, sparkPoints } from "../module-scene.ts";
 import { freeOpeningTurned, generateWalls, openingHost, placeWallPlate, pointOnRoomEdge, type Wall } from "../geometry/walls.ts";
@@ -1731,9 +1732,11 @@ export class Fp3dView3d extends LitElement {
     // the modules' water (Pool Pro: living water, the cover) and their glass cards
     const water: PoolPiece[] = this.scene.filter((p): p is Extract<ScenePiece, { kind: "water" }> => p.kind === "water").map((p) => ({ ...p, level: this.dimmed ? p.level * 0.4 : p.level }));
     v.setPools(water);
-    if (anyModule()) {
+    // fork addition: the car display's cards go the same way as the modules' cards (car-display.ts)
+    const carCards = carDisplayCards(hass, b, hasFeature("auto_pro"));
+    if (anyModule() || carCards.length) {
       const holoSize = (b.settings.roof.hologram ?? DEFAULT_HOLOGRAM).size;
-      for (const card of moduleCards(this.sceneHost(hass, b))) {
+      for (const card of [...(anyModule() ? moduleCards(this.sceneHost(hass, b)) : []), ...carCards]) {
         const floor = b.floors.find((f) => f.id === card.anchor.floorId);
         if (!floor) continue;
         let p: [number, number, number] | null = null;
