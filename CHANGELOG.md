@@ -4,6 +4,21 @@ All notable changes to NeonPlan 3D. The full notes in German and English are on 
 [releases page](https://github.com/Mastershort/neonplan3d/releases). Ideas and votes:
 [Discussions → Ideas](https://github.com/Mastershort/neonplan3d/discussions/categories/ideas).
 
+## 4.1.0
+
+Try all extensions free for 7 days – started in NeonPlan, without payment details.
+
+### New
+- **7-day trial of all extensions:** every customer account that lacks an extension finds a card on the extensions page; *Start the trial* installs every Pro add-on and module it does not own for 7 days (bought ones are never touched) (no payment details, no automatic payment, once per account and installation). The furniture workshop's kits come as a preview (build and look, no saving), furniture packs are not part of it. During the trial the page shows the days left and marks each extension from it with *Trial*; a short note shows once two days before the end and once after it. When it ends the trial extensions go away by themselves – settings and plans stay. Tapping a locked Pro feature offers the trial first (needs the shop's matching update).
+- For packs: a signed pack may carry `valid_until` (it is not loaded after that moment and is removed; an expired pack is refused on install and import) and `preview`; a module reads the latter as `host.preview`, and the editor marks a preview module's pages.
+
+### Fixed
+- **Zoom style with the map's surroundings:** with the map ground on, walls and furniture stayed in the neon look when zooming in; now the whole house turns homely (#1372, thanks blitzwurst).
+- **Zoom style and own colours:** a part with a finish of its own (like a red gaming chair's cover in black) no longer shows its stock colour while the looks blend (#1250, thanks daene85).
+- **Smart plug with a power sensor:** a built-in microwave, oven tall unit, AV receiver, water pump, integrated dishwasher and hot water tank now light their display and count as running by the watts, not by the plug being on (#1233, thanks daene85).
+- **Locating and presence sensors:** a door in the plan with a contact that stays closed now blocks the way between its two rooms, so a sensor on the other side no longer moves anyone through it; the motion detection of a camera (e.g. Frigate `_motion`) no longer moves people at all – person detection and real presence sensors still do. Open the locating setup once after the update so it learns the doors' contacts (thanks to a user's detailed report).
+- **Style in the editor:** a style picked under *Settings → Styles* is now kept for the editor on this device; before, it was only a preview and the editor came back in Neon (#1187, thanks l-vizz).
+
 ## 4.0.9
 
 The furniture workshop's kits show up for everyone now: in the extensions list they are marked "Only with the Supporter Pass" and lead to the pass.
