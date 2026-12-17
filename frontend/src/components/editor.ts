@@ -16,7 +16,7 @@ import { furnitureSymbol } from "./furniture2d.ts";
 import { clipConvex, netRoomArea } from "../geometry/area.ts";
 import { areaText, formatImperial, lengthText, lengthUnit, parseLength, unitLabel, type LengthUnit } from "../units.ts";
 import { closeGaps, straightenEdges, suggestedThickness } from "../geometry/gaps.ts";
-import { clampIntoRoom, keepInRoom, sharedEdge, snapToWall } from "../geometry/snap.ts";
+import { clampIntoRoom, keepInRoom, NEIGHBOUR_SNAP, sharedEdge, snapToNeighbours, snapToWall } from "../geometry/snap.ts";
 import { cornerPoint, nearestOnPath, onWall, pipePath, type P3 } from "../geometry/runs.ts";
 import { connectionsAt, laidPipe, nearestOnOutline, planConnection, poolNodeAt, runLead, runsOnWall, splitPipe, type Connection, type ConnectVia, type WallRun } from "../pool-runs.ts";
 import { devicePorts, FILTER_VALVES, jointPortAt, jointPorts, nodePart, poolPortFlow, portFlow, splitNode, type PortName } from "../pool-ports.ts";
@@ -28,6 +28,7 @@ import { SHOW_PRESENCE } from "../flags.ts";
 import { hasFeature, labOn, manualUrl, registerUrl, released, shopUrl, UNRELEASED } from "../features.ts";
 import { fitText, type HintKey } from "../fit-hints.ts";
 import { REPO_URL, STAR_KEY, starAskDue } from "../star-ask.ts";
+import { isFromMirror, mirrorChannel, mirrorSupported, mirrorUrl, newMirrorId, sameView, type MirrorView, type ToMirror } from "../mirror.ts";
 import { FINISH_ROLES, FINISH_SWATCHES, finishHex, finishRolesOf, type FinishRole } from "../finishes.ts";
 import { hasLiveParts, type PackSlot } from "../live-parts.ts";
 import { loadLocate } from "../load-locate.ts";
@@ -68,6 +69,7 @@ import { type CarLinks, type Background, OUTDOOR_TOP, sidelightLayout, DEFAULT_W
 import { furnishRoom, PACKAGES, type PackageId } from "../packages.ts";
 import { edgeReach, freeOpeningTurned, generateWalls, locateOpening, openingHost, pointOnRoomEdge, type Wall, type WallSource } from "../geometry/walls.ts";
 import { formatNumber, languageReady, loadLanguage, translate, type I18nKey } from "../i18n.ts";
+import { canCleanArea, vacuumForArea } from "../room-actions.ts";
 import { iconPath } from "../icons.ts";
 import { isPreviewPage, moduleAreaFields, moduleFurnitureFields, moduleHelp, moduleLibraryEntries, modulePages, moduleRoomFields, modulePipeRules, moduleSettings, moduleWaits, syncModules, type ModuleField, type ModuleHost, type ModulePage, type PipeRules } from "../modules.ts";
 import { pipePlanner } from "../pipe-planner.ts";
@@ -176,7 +178,7 @@ import { load3d } from "../load3d.ts";
 import "./library.ts";
 import { basicTypes, buildIndex, roomKindOf, shopText, type LibraryEntry, type Previews } from "../library-index.ts";
 import { getPreviews } from "../api.ts";
-import { packsVersion as libPacksVersion, type PackItem } from "../packs.ts";
+import { EXTRA_SHAPES, packsVersion as libPacksVersion, type PackItem } from "../packs.ts";
 import type { WallMode } from "../viewer/viewer3d.ts";
 import { furnitureName } from "../furniture-names.ts";
 import { furnitureShown } from "../show-if.ts";
@@ -411,6 +413,7 @@ export class Fp3dEditor extends LitElement {
     _doc: { state: true },
     _doc3d: { state: true },
     _split: { state: true },
+    _mirror: { state: true },
     _splitRatio: { state: true },
     _backupBusy: { state: true },
     _supporter: { state: true },
@@ -531,6 +534,14 @@ export class Fp3dEditor extends LitElement {
   private doc3dTimer: ReturnType<typeof setTimeout> | undefined;
   /** The live 3D pane next to the plan (remembered per browser). */
   private declare _split: boolean;
+  /** "3D in its own window": a second window shows the 3D view of the draft (paired through a BroadcastChannel). */
+  private declare _mirror: boolean;
+  private mirrorCh: BroadcastChannel | null = null;
+  private mirrorWin: Window | null = null;
+  /** What went to the 3D window last: the plan only goes again when it changed. */
+  private mirrorSent: { doc: Building | null; view: MirrorView | null } = { doc: null, view: null };
+  /** The 3D pane beside the plan as it was before the own window took over (given back when it closes). */
+  private splitBeforeMirror: boolean | null = null;
   /** Share of the width the plan takes next to the 3D pane (0.2 … 0.8). */
   private declare _splitRatio: number;
   private declare _backupBusy: boolean;
@@ -870,6 +881,7 @@ export class Fp3dEditor extends LitElement {
       // no storage
     }
     this._split = split;
+    this._mirror = false;
     this._splitRatio = 0.55;
     try {
       const saved = Number(localStorage.getItem("neonplan3d.editorSplit"));
@@ -961,6 +973,7 @@ export class Fp3dEditor extends LitElement {
     window.removeEventListener("keyup", this.onShift);
     window.removeEventListener("blur", this.onBlur);
     this.resizeObserver?.disconnect();
+    this.closeMirror();
   }
 
   protected willUpdate(changed: PropertyValues): void {
@@ -972,10 +985,10 @@ export class Fp3dEditor extends LitElement {
     if (changed.has("_doc")) setTerrain(this._doc);
     if (changed.has("hass") && this.hass && !languageReady(this.hass.language)) void loadLanguage(this.hass.language).then(() => this.requestUpdate());
     // the 3D pane and the wall view's 3D both show the draft (otherwise a piece moved in the wall view jumps back)
-    if (changed.has("_doc") && (this._split || this._wallView)) this.queue3d();
-    if ((changed.has("_split") && this._split) || (changed.has("_wallView") && this._wallView)) this._doc3d = this._doc;
+    if (changed.has("_doc") && (this._split || this._wallView || this._mirror)) this.queue3d();
+    if ((changed.has("_split") && this._split) || (changed.has("_wallView") && this._wallView) || (changed.has("_mirror") && this._mirror)) this._doc3d = this._doc;
     if (changed.has("_runDraft") && this._wallView) this._doc3d = this.docWithDraft();
-    if (changed.has("_tool") && this.houseTool && !this._split && !this.narrow) this._split = true;
+    if (changed.has("_tool") && this.houseTool && !this._split && !this._mirror && !this.narrow) this._split = true;
     // entering or leaving the roof tool: the 3D half frames the whole house (or the floor) again
     if (changed.has("_tool") && (this.houseTool || changed.get("_tool") === "roof" || changed.get("_tool") === "energy")) this.reframe3d = true;
     // another floor plan: its own undo, its first floor, nothing selected
@@ -1044,6 +1057,122 @@ export class Fp3dEditor extends LitElement {
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
     e.preventDefault();
+  }
+
+  /** "3D in its own window": opens (or brings forward) a second window with the 3D view, e.g. for a second screen. */
+  private openMirror(): void {
+    if (this.mirrorWin && !this.mirrorWin.closed && this._mirror) {
+      this.mirrorWin.focus();
+      return;
+    }
+    this.closeMirror();
+    const id = newMirrorId();
+    const ch = mirrorChannel(id);
+    if (!ch) return;
+    ch.onmessage = (e: MessageEvent) => this.onMirrorMessage(e.data);
+    this.mirrorCh = ch;
+    window.addEventListener("pagehide", this.mirrorBye);
+    // the same window name: a 3D window still open from before is reused (and paired anew)
+    this.mirrorWin = window.open(mirrorUrl(location.pathname, id), "neonplan3d-mirror", "popup,width=1280,height=820");
+    if (!this.mirrorWin) {
+      this.closeMirror();
+      this._notice = this.t("mirror_blocked");
+    }
+  }
+
+  private readonly mirrorBye = () => this.closeMirror();
+
+  /** The pairing ends: the 3D window keeps its last picture, the 3D pane beside the plan comes back as it was. */
+  private closeMirror(): void {
+    window.removeEventListener("pagehide", this.mirrorBye);
+    if (this.mirrorCh) {
+      try {
+        this.mirrorCh.postMessage({ type: "bye" } satisfies ToMirror);
+      } catch {
+        /* closed */
+      }
+      this.mirrorCh.close();
+    }
+    this.mirrorCh = null;
+    this.mirrorSent = { doc: null, view: null };
+    if (this._mirror) this._mirror = false;
+    // turned on meanwhile by hand: it stays on
+    if (this.splitBeforeMirror !== null && !this._split) this._split = this.splitBeforeMirror;
+    this.splitBeforeMirror = null;
+  }
+
+  private onMirrorMessage(m: unknown): void {
+    if (!isFromMirror(m)) return;
+    switch (m.type) {
+      case "hello":
+        // the plan gets the whole width; the 3D view is over there now
+        if (this.splitBeforeMirror === null) this.splitBeforeMirror = this._split;
+        this._split = false;
+        this.mirrorSent = { doc: null, view: null };
+        this._mirror = true;
+        this.requestUpdate();
+        return;
+      case "bye":
+        this.mirrorCh?.close();
+        this.mirrorCh = null;
+        this.closeMirror();
+        return;
+      case "select":
+        if (m.id) this.selectFrom3d(m.kind, m.id);
+        else if (m.kind === "furniture" ? this._furnitureId : this._deviceId) this.selectFrom3d(m.kind, null);
+        return;
+      case "floor":
+        if (m.floorId) this._floorId = m.floorId;
+        this._sideOpen = false;
+        return;
+      case "walls":
+        this.setWall3d(m.mode);
+        return;
+      case "room":
+        if (m.floorId) this._floorId = m.floorId;
+        if (m.roomId) this.selectFrom3d("room", m.roomId);
+        else this._sideOpen = false;
+        return;
+      case "move": {
+        if (!this.isAdmin) return;
+        const e = { detail: { id: m.id, x: m.x, z: m.z } } as CustomEvent<{ id: string; x: number; z: number }>;
+        if (m.kind === "furniture") this.onFurnitureMoved3d(e);
+        else this.onDeviceMoved3d(e);
+        return;
+      }
+    }
+  }
+
+  /** The editor's 3D view as the 3D window should show it. */
+  private mirrorView(): MirrorView {
+    return {
+      floorId: this._floorId,
+      tool: this._tool,
+      wallMode: this._wall3d === "cut" ? "cut" : "auto",
+      style: this._style3d,
+      fx: this._fx3d,
+      names: this._names3d,
+      furnish: this.isAdmin,
+      furniture: this._furnitureId,
+      device: this._deviceId,
+      room: this._roomId,
+    };
+  }
+
+  /** After each render: whatever changed goes to the 3D window (the plan only when it is another one). */
+  private syncMirror(): void {
+    const ch = this.mirrorCh;
+    if (!ch) return;
+    const view = this.mirrorView();
+    const doc = this._doc3d;
+    const newDoc = doc !== this.mirrorSent.doc;
+    if (!newDoc && sameView(this.mirrorSent.view, view)) return;
+    try {
+      ch.postMessage((newDoc ? { type: "state", view, building: doc } : { type: "state", view }) satisfies ToMirror);
+      this.mirrorSent = { doc, view };
+    } catch {
+      // the plan could not be copied (should not happen): the window keeps what it had
+    }
   }
 
   private toggleSplit(): void {
@@ -1257,11 +1386,11 @@ export class Fp3dEditor extends LitElement {
     return this._tool === "roof" || this._tool === "energy";
   }
 
-  /** A wall colour was set: the 3D pane beside the plan switches to a homely style, where wall colours show. */
-  private showWallColours(): void {
+  /** A wall or floor colour was set: the 3D pane beside the plan switches to a homely style, where those colours show. */
+  private showWallColours(notice: "wall_colors_shown" | "floor_color_shown" = "wall_colors_shown"): void {
     if (styleById(this._style3d)?.natural) return;
     this.setStyle3d("cozy");
-    this._notice = this.t("wall_colors_shown");
+    this._notice = this.t(notice);
   }
 
   private setStyle3d(style: string): void {
@@ -1427,6 +1556,7 @@ export class Fp3dEditor extends LitElement {
   }
 
   protected updated(): void {
+    if (this._mirror) this.syncMirror();
     this.checkDiagInvite();
     this.checkStarAsk();
     // the settings dialog shows its section unfolded (its summary is hidden there)
@@ -2628,7 +2758,15 @@ export class Fp3dEditor extends LitElement {
         let rotation = f.rotation;
         // near a wall: turn the back (or a side) to it and sit flush; Alt moves freely
         const snap = e.altKey ? null : this.snapToWall({ ...f, x, z });
+        const gx = x;
+        const gz = z;
         if (snap) ({ x, z, rotation } = snap);
+        // and flush against the pieces beside it (Alt moves freely): along the wall it was set against, or both ways
+        const floorNow = drag.base.floors.find((q) => q.id === this._floorId);
+        if (!e.altKey && floorNow) {
+          const free = { x: !snap || Math.abs(snap.x - gx) < 0.0005, z: !snap || Math.abs(snap.z - gz) < 0.0005 };
+          if (free.x || free.z) [x, z] = snapToNeighbours({ ...f, rotation }, x, z, this.snapNeighbours(floorNow, f), Math.max(NEIGHBOUR_SNAP, g / 2), free);
+        }
         this.change((_, floor) => patchItem(floor.furniture.find((q) => q.id === drag.id), { x, z, rotation }), drag.base, false);
         break;
       }
@@ -3682,7 +3820,10 @@ export class Fp3dEditor extends LitElement {
       if (sel && face.unbounded && this.isAdmin && !f.locked) {
         const [cx, cz] = fieldCenter(face, f);
         const r = ((f.rotation ?? 0) * Math.PI) / 180;
-        const reach = 0.9 + Math.max(...fieldModules(face, f, true).flatMap((m) => m.corners.map((p) => Math.hypot(p[0] - cx, p[2] - cz)))) * 0.5;
+        // a loop, not Math.max(...): a spread over thousands of corners overflowed the stack (telemetry 4.0.9–4.1.1)
+        let far = 0;
+        for (const m of fieldModules(face, f, true)) for (const p of m.corners) far = Math.max(far, Math.hypot(p[0] - cx, p[2] - cz));
+        const reach = 0.9 + far * 0.5;
         const [fx, fy] = this.toScreen([cx, cz]);
         const [hx, hy] = this.toScreen([cx + Math.sin(r) * reach, cz - Math.cos(r) * reach]);
         handle = svg`<g class="fp3d-rotate" data-solar-turn=${f.id}>
@@ -3801,7 +3942,7 @@ export class Fp3dEditor extends LitElement {
             >${this.t("solar_face")}
             <select ?disabled=${!admin} @change=${(e: Event) => {
               const next = faces.find((x) => x.key === (e.target as HTMLSelectElement).value);
-              if (next) set({ ...proposeWindow(next, w.id), w: w.w, h: w.h, cover: w.cover, contact: w.contact, tilt: w.tilt, window: w.window, name: w.name, float: w.float });
+              if (next) set({ ...proposeWindow(next, w.id), w: w.w, h: w.h, cover: w.cover, contact: w.contact, tilt: w.tilt, window: w.window, name: w.name, float: w.float, confirm: w.confirm });
             }}>
               ${faces.map((x) => html`<option value=${x.key} ?selected=${x.key === w.face}>${this.faceLabel(x)}</option>`)}
             </select></label
@@ -3823,6 +3964,12 @@ export class Fp3dEditor extends LitElement {
           ><input type="checkbox" ?disabled=${!admin} .checked=${!!w.float} @change=${(e: Event) => set({ float: (e.target as HTMLInputElement).checked || undefined })} />
           ${this.t("roof_window_float")}</label
         >
+        ${w.cover && w.cover !== "none"
+          ? html`<label class="fp3d-check" title=${this.t("cover_confirm_hint")}
+              ><input type="checkbox" ?disabled=${!admin} .checked=${!!w.confirm} @change=${(e: Event) => set({ confirm: (e.target as HTMLInputElement).checked || undefined })} />
+              ${this.t("device_confirm")}</label
+            >`
+          : nothing}
         <p class="fp3d-sub">${this.t("roof_window_float_hint")}</p>
         <p class="fp3d-sub">${this.t("roof_window_motor_hint")}</p>
         <p class="fp3d-sub">${this.t("roof_window_hint")}</p>
@@ -4554,8 +4701,8 @@ export class Fp3dEditor extends LitElement {
       <p class="fp3d-sub">${this.t("help_hint")}</p>
       <div class="fp3d-actions">
         <a class="fp3d-btn" href="https://github.com/Mastershort/neonplan3d/issues/new/choose" target="_blank" rel="noopener">🐞 ${this.t("help_issue")}</a>
-        <a class="fp3d-btn" href="https://github.com/Mastershort/neonplan3d/discussions/categories/ideas" target="_blank" rel="noopener">💡 ${this.t("help_idea")}</a>
-        <a class="fp3d-btn" href="https://discord.gg/SSdVVFsev7" target="_blank" rel="noopener">💬 ${this.t("help_discord")}</a>
+        <a class="fp3d-btn" href="https://community.neonplan.app/c/ideas" target="_blank" rel="noopener">💡 ${this.t("help_idea")}</a>
+        <a class="fp3d-btn" href="https://community.neonplan.app" target="_blank" rel="noopener">💬 ${this.t("help_discord")}</a>
       </div>
     </section>`;
   }
@@ -5343,6 +5490,17 @@ export class Fp3dEditor extends LitElement {
     this.showPoint(item.x, item.z);
   }
 
+  /** The pieces a dragged one sits flush against: those standing at its height (no rug under it, no lamp above it). */
+  private snapNeighbours(floor: Floor, f: Furniture): Furniture[] {
+    const y0 = mountBase(floor, f);
+    const y1 = y0 + f.h;
+    return floor.furniture.filter((o) => {
+      if (o.id === f.id || isLamp(o.type) || o.h < 0.05) return false;
+      const b = mountBase(floor, o);
+      return b < y1 - 0.01 && b + o.h > y0 + 0.01;
+    });
+  }
+
   /**
    * Snap a furniture item against the nearest wall of its room: back to the wall (or a side, when it
    * stands sideways), flush with the wall face. Null when no wall is close enough.
@@ -5501,6 +5659,22 @@ export class Fp3dEditor extends LitElement {
     this.change((_, floor) => {
       for (const m of floor.furniture) if (ids.has(m.id)) m.locked = on || null;
     });
+  }
+
+  /** Robots with rooms mapped to an area, asked once per area (#1209): only offered, never set by themselves. */
+  private vacuumHints = new Map<string, string | null>();
+
+  private vacuumHint(areaId: string): string | null {
+    if (!this.hass || !this.isAdmin) return null;
+    if (!this.vacuumHints.has(areaId)) {
+      this.vacuumHints.set(areaId, null);
+      if (Object.values(this.hass.states).some(canCleanArea))
+        void vacuumForArea(this.hass, areaId).then((id) => {
+          this.vacuumHints.set(areaId, id);
+          if (id) this.requestUpdate();
+        });
+    }
+    return this.vacuumHints.get(areaId) ?? null;
   }
 
   /** Place entities in the selected room; an entity already placed elsewhere moves here. */
@@ -6073,6 +6247,9 @@ export class Fp3dEditor extends LitElement {
       </div>
       <div class="fp3d-seg fp3d-seg-menu">
         <button aria-pressed=${this._split} title=${this.t("split_3d_hint")} @click=${() => (close(), this.toggleSplit())}>${this.t("split_3d")}</button>
+        ${!this.narrow && mirrorSupported()
+          ? html`<button aria-pressed=${this._mirror} title=${this.t("mirror_3d_hint")} @click=${() => (close(), this.openMirror())}>${this.t("mirror_3d")}</button>`
+          : nothing}
         <button aria-pressed=${this._wallPick} title=${this.t("wall_view_open")} @click=${(e: Event) => (close(), this.toggleWallPick(e.currentTarget as HTMLElement))}>${this.t("wall_view")}</button>
         <button title=${this.t("fit_hint")} @click=${() => (close(), this.fit())}>${this.t("fit")}</button>
       </div>
@@ -10580,6 +10757,7 @@ export class Fp3dEditor extends LitElement {
     return {
       api: 1,
       stage: 2,
+      shapes: EXTRA_SHAPES,
       hass: () => hass,
       building: () => this._doc,
       language: () => hass.language || "en",
@@ -10636,9 +10814,11 @@ export class Fp3dEditor extends LitElement {
   private pageStage(item: PackItem): Building {
     if (this._pageStage?.item === item) return this._pageStage.b;
     const [w, d, h] = item.size;
-    // the floor reaches out as far as the item is high: the view frames the floor, so a tall stair shows whole
-    const hx = Math.max(w / 2 + 1, h * 0.7);
-    const hz = Math.max(d / 2 + 1, h * 0.7);
+    // the floor reaches out as far as the item is high: the view frames the floor, so a tall stair shows whole. Around
+    // a small item (a vase, a lamp) it is smaller as well, so the item fills the view like a big one does
+    const around = Math.max(0.15, Math.min(1, Math.max(w, d, h) * 0.6));
+    const hx = Math.max(w / 2 + around, h * 0.7);
+    const hz = Math.max(d / 2 + around, h * 0.7);
     const floor = newFloor("page", "", 0);
     floor.rooms = [{ id: "page", name: "", area_id: null, points: [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]], wall_heights: [0, 0, 0, 0] } as Room];
     floor.furniture = [{ id: "page", type: `pack:plan:${item.id}`, x: 0, z: 0, rotation: 0, w, d, h: item.size[2], variant: null }];
@@ -10647,9 +10827,48 @@ export class Fp3dEditor extends LitElement {
     return b;
   }
 
+  /**
+   * A module page's 3D view comes as close as its item is small: the house view never opens closer than 8 m, from
+   * where a vase is a dot. The angle stays as it was turned; the camera moves again only when the size changes a good deal.
+   */
+  private pageFramed: { el: HTMLElement; reach: number } | null = null;
+  private framePage(el: HTMLElement, item: PackItem): void {
+    const [w, d, h] = item.size;
+    const reach = Math.hypot(w, d, h);
+    const last = this.pageFramed;
+    if (last && last.el === el && Math.abs(reach - last.reach) < last.reach * 0.15) return;
+    const first = last?.el !== el;
+    this.pageFramed = { el, reach };
+    type V = {
+      getView(): { radius: number; target: { set(x: number, y: number, z: number): unknown } };
+      flyTo(v: unknown, ms?: number): void;
+      controls: { minRadius: number };
+      camera: { fov: number; aspect: number };
+      invalidate(): void;
+    };
+    void (async () => {
+      let v: V | undefined;
+      for (let i = 0; i < 120 && !(v = (el as unknown as { viewer?: V }).viewer); i++) await new Promise((r) => setTimeout(r, 50));
+      // the first build of the view fits the camera to the floor: our view comes after it
+      if (first) await new Promise((r) => setTimeout(r, 250));
+      if (!v || this.pageFramed?.el !== el || this.pageFramed.reach !== reach) return;
+      const vfov = (v.camera.fov * Math.PI) / 180;
+      const hfov = 2 * Math.atan(Math.tan(vfov / 2) * (v.camera.aspect || 1));
+      const radius = Math.max(0.25, (reach / 2 / Math.sin(Math.min(vfov, hfov) / 2)) * 1.25);
+      const view = v.getView();
+      // a big item (a stair) stays as the view fitted it
+      if (first && radius >= view.radius) return;
+      v.controls.minRadius = Math.min(2, radius * 0.5);
+      view.target.set(0, h * 0.45, 0);
+      v.flyTo({ ...view, radius }, first ? 0 : 500);
+      v.invalidate();
+    })();
+  }
+
   /** A 3D view that only shows (the style studio's, a module page's): no walking, no effects, no panels. */
-  private previewView(building: Building, floorId: string | null, theme: string | null) {
+  private previewView(building: Building, floorId: string | null, theme: string | null, frame?: PackItem) {
     return html`<fp3d-view3d
+      ${ref((el) => el && frame && this.framePage(el as HTMLElement, frame))}
       .walkable=${false}
       .viewKind=${"preview"}
       .hass=${this.hass}
@@ -10706,7 +10925,7 @@ export class Fp3dEditor extends LitElement {
     return html`${preview}<div class="fp3d-style-studio fp3d-workshop">
       ${page.preview
         ? html`<div class="fp3d-style-preview">
-            ${this.previewView(this.pageStage(page.preview), "page", this._style3d)}
+            ${this.previewView(this.pageStage(page.preview), "page", this._style3d, page.preview)}
             <div class="fp3d-3d-walls">
               <select class="fp3d-style3d" title=${this.t("style")} aria-label=${this.t("style")} @change=${(e: Event) => this.setStyle3d((e.target as HTMLSelectElement).value)}>
                 ${styleOptions((k) => this.t(k), this._style3d, { auto: true, house: true })}
@@ -11654,9 +11873,14 @@ export class Fp3dEditor extends LitElement {
           this.t("room_cleaning"),
           room.cleaning ?? null,
           undefined,
-          this.entityOptions((id) => /^(script|button|input_button|scene|automation)\./.test(id)),
+          this.entityOptions((id) => /^(script|button|input_button|scene|automation)\./.test(id) || canCleanArea(this.hass?.states[id])),
           (v) => this.updateRoom({ cleaning: v === "none" ? null : v }),
         )}
+        ${admin && !room.cleaning && room.area_id && this.vacuumHint(room.area_id)
+          ? html`<div class="fp3d-actions fp3d-wide">
+              <button class="fp3d-btn" @click=${() => this.updateRoom({ cleaning: this.vacuumHint(room.area_id!) })}>${this.t("room_cleaning_suggest", { name: entityName(this.hass, this.vacuumHint(room.area_id)!) })}</button>
+            </div>`
+          : nothing}
         <p class="fp3d-sub fp3d-wide">${this.t("room_cleaning_hint")}</p>
         <label class="fp3d-field fp3d-wide"
           >${this.t("material")}
@@ -11664,6 +11888,18 @@ export class Fp3dEditor extends LitElement {
             ${FLOOR_MATERIALS.map((m) => html`<option value=${m} ?selected=${m === room.floor_material}>${this.t(`mat_${m}` as I18nKey)}</option>`)}
           </select></label
         >
+        <label class="fp3d-field"
+          >${this.t("floor_color")}
+          <input
+            type="color"
+            ?disabled=${!admin}
+            .value=${room.floor_color ?? FLOOR_SWATCH[room.floor_material] ?? "#b3885f"}
+            @change=${(e: Event) => {
+              this.updateRoom({ floor_color: (e.target as HTMLInputElement).value });
+              this.showWallColours("floor_color_shown");
+            }}
+        /></label>
+        ${admin && room.floor_color ? html`<button class="fp3d-btn" title=${this.t("color_reset")} @click=${() => this.updateRoom({ floor_color: null })}>↺</button>` : nothing}
         ${rect
           ? html`${this.len(this.t("x"), b.x0, (v) => this.setRect("x", v))} ${this.len(this.t("z"), b.z0, (v) => this.setRect("z", v))}
             ${this.len(this.t("width"), b.x1 - b.x0, (v) => this.setRect("w", v), 0.01, 0.05)}
@@ -12344,6 +12580,12 @@ export class Fp3dEditor extends LitElement {
               ><input type="checkbox" .checked=${!!f.mirror} ?disabled=${!admin} @change=${(ev: Event) => this.updateFurniture({ mirror: (ev.target as HTMLInputElement).checked })} />
               ${this.t("furn_mirror")}</label
             >`}
+        ${!isLamp(f.type) && this.floor && mountBase(this.floor, f) + f.h > Math.min(this.floor.cut_height, this.floor.height) + 0.05
+          ? html`<label class="fp3d-check" title=${this.t("furn_uncut_hint")}
+              ><input type="checkbox" .checked=${!!f.uncut} ?disabled=${!admin} @change=${(ev: Event) => this.updateFurniture({ uncut: (ev.target as HTMLInputElement).checked || undefined })} />
+              ${this.t("furn_uncut")}</label
+            >`
+          : nothing}
         ${f.type === "led_strip"
           ? html`${this.num(this.t("strip_tilt"), f.tilt ?? 0, (v) => this.updateFurniture({ tilt: Math.max(-90, Math.min(90, Math.round(v))) }), 5)}
               ${f.upright ? nothing : html`<span title=${this.t("strip_rise_hint")}>${this.num(this.t("strip_rise"), f.rise ?? 0, (v) => this.updateFurniture({ rise: Math.max(-80, Math.min(80, Math.round(v))) || undefined }), 5)}</span>`}
@@ -14660,6 +14902,11 @@ export class Fp3dEditor extends LitElement {
             <input type="color" ?disabled=${!admin} .value=${st.facade_color ?? "#e9e5de"} @change=${(e: Event) => this.setSettings({ facade_color: (e.target as HTMLInputElement).value })} />
           </label>
           ${st.facade_color ? html`<button class="fp3d-btn" ?disabled=${!admin} @click=${() => this.setSettings({ facade_color: null })}>${this.t("color_reset")}</button>` : nothing}
+          <label class="fp3d-field"
+            >${this.t("roof_color")}
+            <input type="color" ?disabled=${!admin} .value=${st.roof_color ?? "#63686f"} @change=${(e: Event) => this.setSettings({ roof_color: (e.target as HTMLInputElement).value })} />
+          </label>
+          ${st.roof_color ? html`<button class="fp3d-btn" ?disabled=${!admin} @click=${() => this.setSettings({ roof_color: null })}>${this.t("color_reset")}</button>` : nothing}
         </div>
       </div>`;
   }
@@ -18648,6 +18895,8 @@ function binaryish(id: string): boolean {
   return /^(binary_sensor|input_boolean)\./.test(id);
 }
 
+/** The homely look of each floor material: where the floor colour picker starts (viewer/build.ts FLOOR_LOOK). */
+const FLOOR_SWATCH: Record<string, string> = { wood: "#b3885f", oak: "#c9a47c", tiles: "#dedbd5", carpet: "#b8b2aa", stone: "#cdc7be", concrete: "#babcbe" };
 /** Ready wall colours: their German name, the English one (for every other language), the colour. */
 const WALL_SWATCHES: [string, string, string][] = [
   ["Weiß", "White", "#f0ede8"],

@@ -324,6 +324,38 @@ test("fan blades of a pack turn as a model of their own about their middle (#108
   setPacks([]);
 });
 
+test("a turned part of a pack item stays inside a footprint of another shape (#1462)", () => {
+  // a winder tread across the corner of a 2.1 × 2.12 m stair, placed at 2.54 × 1.25 m
+  const item: PackItem = {
+    id: "winder",
+    name: { en: "Winder" },
+    size: [2.1, 2.12, 2.9],
+    parts: [{ shape: "box", x: 0.2, z: 0.2, w: 0.58, d: 0.14, y: 0.3, h: 0.02, color: "wood", rot: 45 }],
+  } as PackItem;
+  setPacks([{ id: "t", name: "T", items: [item] } as unknown as FurniturePack]);
+  const reach = (w: number, d: number): [number, number] => {
+    const f: Furniture = { id: "f", type: "pack:t:winder", x: 0, z: 0, rotation: 0, w, d, h: 2.9, variant: null, entity: null, power: null };
+    const b = new GeoBuffer();
+    pushFurniture(b, new LineBuffer(), new GeoBuffer(), f, 0, true);
+    let mx = 0;
+    let mz = 0;
+    for (let i = 0; i < b.p.length; i += 3) {
+      mx = Math.max(mx, Math.abs(b.p[i]));
+      mz = Math.max(mz, Math.abs(b.p[i + 2]));
+    }
+    return [mx, mz];
+  };
+  // at its own size the tread reaches the corner and no further
+  const [x0, z0] = reach(2.1, 2.12);
+  assert.ok(x0 <= 1.05 + 1e-6 && z0 <= 1.06 + 1e-6, `own size: ${x0}, ${z0}`);
+  // stretched in x and squeezed in z it is stretched and squeezed with the stair
+  const [x1, z1] = reach(2.54, 1.25);
+  assert.ok(Math.abs(x1 - (x0 * 2.54) / 2.1) < 1e-6, `x ${x1}`);
+  assert.ok(Math.abs(z1 - (z0 * 1.25) / 2.12) < 1e-6, `z ${z1}`);
+  assert.ok(z1 <= 0.625 + 1e-6);
+  setPacks([]);
+});
+
 test("a finish colours a sofa's fabric in the homely styles only, and live parts are left to the viewer", async () => {
   const { setNaturalPalette } = await import("./palette.ts");
   const sofa = (finish: Furniture["finish"]) => {
@@ -552,7 +584,7 @@ test("a finish colour stays out of the homely styles' grey for neon leftovers (#
   // the shader turns dark colours with blue far over red and green grey (theme.ts)
   const greyed = (hex: number, k: number) => {
     const c = new Color(hex).multiplyScalar(k);
-    return Math.max(c.r, c.g, c.b) < 0.2 && c.b > c.r * 2 && c.b > c.g * 1.5;
+    return Math.max(c.r, c.g, c.b) < 0.2 && c.b > c.r * 2 && c.b > c.g * 1.5 && c.g >= c.r;
   };
   // the blue front swatch fell into it on faces shaded towards the floor; now it never does, and barely moves
   assert.equal(greyed(0x5d7590, 0.6), true);
@@ -562,6 +594,15 @@ test("a finish colour stays out of the homely styles' grey for neon leftovers (#
   assert.ok(Math.abs(hsl(0x5d7590).h - hsl(safe).h) < 0.02 && Math.abs(hsl(0x5d7590).l - hsl(safe).l) < 0.02);
   // the blue fabric too
   for (let k = 0.3; k <= 1.3; k += 0.05) assert.equal(greyed(finishSafe(0x4a6a9a)!, k), false);
+  // a deep blue stays blue instead of turning teal, a violet stays exactly violet (#1429)
+  for (const hex of [0x1f3a93, 0x00008c, 0x223a8c]) {
+    const out = finishSafe(hex)!;
+    for (let k = 0.3; k <= 1.3; k += 0.05) assert.equal(greyed(out, k), false);
+    assert.ok(Math.abs(((out >> 8) & 0xff) - ((hex >> 8) & 0xff)) <= 1, `green of ${hex.toString(16)} barely moves`);
+    assert.ok(Math.abs(((out >> 16) & 0xff) - ((hex >> 16) & 0xff)) <= 40, `red of ${hex.toString(16)} stays near`);
+  }
+  assert.equal(finishSafe(0x220038), 0x220038);
+  assert.equal(greyed(0x220038, 0.6), false);
   // every other colour stays exactly as it is
   for (const hex of [0x6b4a32, 0x9fae96, 0x34363a, 0xedebe7, 0x8e97a5, 0x4a4f58, 0xa5583a, 0x5b8fe0]) assert.equal(finishSafe(hex), hex);
   assert.equal(finishSafe(null), null);
@@ -642,4 +683,55 @@ test("a poly part is one closed piece, turned outwards, as big as its outline: a
   setPacks([{ id: "t.e", name: { en: "E" }, items: [item("plate", [part({ shape: "poly", edges: true, pts: [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5]] })]), item("side", [part({ shape: "poly", axis: "z", edges: true, pts: [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] })])] } as unknown as FurniturePack]);
   assert.equal(volume("pack:t.e:plate").lines, 6);
   assert.equal(volume("pack:t.e:side").lines, 12);
+});
+
+test("a mesh part is a free shape in its own box: closed, turned outwards also mirrored, with lines on its creases", () => {
+  const b64 = (words: number[]) => btoa(String.fromCharCode(...words.flatMap((n) => [n & 255, n >> 8])));
+  const F = 65535;
+  // a tetrahedron in the corner of the box: a sixth of half the box ... its volume is a sixth of the box
+  const v = b64([0, 0, 0, F, 0, 0, 0, F, 0, 0, 0, F]);
+  const i = b64([0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]);
+  const part = (p: Partial<PackItem["parts"][number]>) => ({ shape: "mesh", x: 0, z: 0, w: 1, d: 1, y: 0, h: 1, color: "#aa5533", ...p }) as PackItem["parts"][number];
+  const item = (id: string, parts: PackItem["parts"]): PackItem => ({ id, name: { en: id }, size: [2, 4, 1], parts });
+  setPacks([
+    {
+      id: "t.mesh",
+      name: { en: "Mesh" },
+      items: [
+        item("tetra", [part({ mesh: { v, i } })]),
+        item("half", [part({ mesh: { v, i }, x: 0.25, w: 0.5, y: 0.5, h: 0.5 })]),
+        item("lined", [part({ mesh: { v, i }, edges: true })]),
+        // a triangle naming a point that is not there, and no base64 at all: nothing is drawn
+        item("bad", [part({ mesh: { v, i: b64([0, 1, 9]) } })]),
+        item("junk", [part({ mesh: { v: "###", i } })]),
+        item("none", [part({})]),
+      ],
+    } as unknown as FurniturePack,
+  ]);
+  const draw = (type: string, extra: Partial<Furniture> = {}) => {
+    const buf = new GeoBuffer();
+    const lines = new LineBuffer();
+    pushFurniture(buf, lines, new GeoBuffer(), { id: "f", type, x: 1, z: 2, rotation: 0, w: 2, d: 4, h: 1, variant: null, ...extra } as Furniture);
+    let vol = 0;
+    for (let k = 0; k < buf.p.length; k += 9) {
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = buf.p.slice(k, k + 9);
+      vol += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6;
+    }
+    return { vol, tris: buf.p.length / 9, lines: lines.p.length / 6, buf };
+  };
+  for (const extra of [{}, { rotation: 90 }, { mirror: true }, { rotation: 33, mirror: true }] as Partial<Furniture>[]) {
+    const tag = JSON.stringify(extra);
+    assert.ok(Math.abs(draw("pack:t.mesh:tetra", extra).vol - 8 / 6) < 1e-5, `tetra ${tag}`);
+    assert.ok(Math.abs(draw("pack:t.mesh:half", extra).vol - 2 / 6) < 1e-5, `half ${tag}`);
+  }
+  // it stands where its box is: the item from x 0 to 2, y 0 to 1, z 0 to 4
+  const { buf } = draw("pack:t.mesh:half");
+  const span = (o: number) => [Math.min(...buf.p.filter((_, k) => k % 3 === o)), Math.max(...buf.p.filter((_, k) => k % 3 === o))];
+  assert.deepEqual(span(0).map((n) => +n.toFixed(4)), [1, 2]);
+  assert.deepEqual(span(1).map((n) => +n.toFixed(4)), [0.5, 1]);
+  assert.deepEqual(span(2).map((n) => +n.toFixed(4)), [0, 4]);
+  assert.equal(draw("pack:t.mesh:tetra").tris, 4);
+  assert.equal(draw("pack:t.mesh:tetra").lines, 0);
+  assert.equal(draw("pack:t.mesh:lined").lines, 6);
+  for (const id of ["bad", "junk", "none"]) assert.equal(draw(`pack:t.mesh:${id}`).tris, 0, id);
 });

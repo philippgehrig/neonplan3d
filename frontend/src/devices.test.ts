@@ -13,7 +13,7 @@ test("a lamp switched by a relay takes colour and brightness from its colour ent
   // the bulb unavailable: the relay's own (plain) glow
   assert.deepEqual(lightGlow(relay as never, { ...bulb, state: "unavailable" } as never)!.color, [1, 0.71, 0.28]);
 });
-import { chargerStatus, displayOn, meteredSwitch, waterHeating, slatTilt, slatsInverted, coverTiltButtons, isPulseDrive, isRelevant, apOnline, fanSpeed, climateModeGlow, cooktopLevel, onlyColor, fixedGlowColor, colorCapable, appColor, carLocked, areaEntities, otherAreaEntities, roomClimateSensors, roomClimateValue, unassignedEntities, autoPlace, entityName, fridgeDoors, furnitureEntities, groupByDevice, isActive, kindOf, lightGlow, openingEntities, openingOpen, openingState, powerSensorsOf, primaryEntities, roomPanelEntities, windowPosition, confirmEntities, robotRoom, robotRoomAcross, robotRoomSensor, roomKey, vacuumCleaning } from "./devices.ts";
+import { chargerStatus, displayOn, meteredSwitch, waterHeating, slatTilt, slatsInverted, coverTiltButtons, isPulseDrive, isRelevant, apOnline, fanSpeed, climateModeGlow, cooktopLevel, onlyColor, fixedGlowColor, colorCapable, appColor, carLocked, areaEntities, otherAreaEntities, roomClimateSensors, roomClimateValue, unassignedEntities, autoPlace, entityName, fridgeDoors, furnitureEntities, groupByDevice, isActive, kindOf, lightGlow, openingEntities, openingOpen, openingState, powerSensorsOf, primaryEntities, roomPanelEntities, windowPosition, confirmEntities, robotRoom, robotRoomAcross, robotRoomSensor, roomKey, sensesPresence, vacuumCleaning } from "./devices.ts";
 import type { Floor, Opening, Room } from "./model.ts";
 import { centroid, newFloor, outdoorZones, pointInPolygon } from "./model.ts";
 import type { HomeAssistant } from "./types.ts";
@@ -596,6 +596,15 @@ test("room climate skips device temperatures, honours a chosen sensor and placed
   // a chosen sensor wins, "none" shows no value
   assert.deepEqual(roomClimateSensors(hass, floor, { ...room, climate: { temperature: "sensor.flur_temp" } }, "temperature"), ["sensor.flur_temp"]);
   assert.equal(roomClimateValue(hass, floor, { ...room, climate: { temperature: "none" } }, "temperature"), null);
+  // a set point KNX gives as a sensor of the area is no room temperature (#1433); chosen by hand it still counts
+  for (const [id, name] of [["sensor.hwr_sollwert", "Sollwerttemperatur HWR"], ["sensor.hwr_setpoint", "HWR Setpoint"], ["sensor.hwr_target_temperature", "HWR"]]) {
+    (hass.entities as Record<string, unknown>)[id] = { entity_id: id, device_id: "thermo" };
+    hass.states[id] = temp(id, "23", name);
+  }
+  floor.placements = [];
+  assert.deepEqual(roomClimateSensors(hass, floor, room, "temperature"), ["sensor.hwr_temperatur"]);
+  assert.equal(roomClimateValue(hass, floor, { ...room, climate: { temperature: "sensor.hwr_sollwert" } }, "temperature"), 23);
+  floor.placements = [{ entity_id: "sensor.flur_temp", x: 1, z: 1, y: null }];
   // entities without an area can be placed from their own list; other areas are listed by name
   assert.deepEqual(unassignedEntities(hass), ["light.gruppe", "sensor.flur_temp"]);
   assert.deepEqual(otherAreaEntities(hass, "kueche").map((a) => a.name), ["HWR"]);
@@ -647,6 +656,25 @@ test("a window marked 'ask first' puts its blind on the confirm list", () => {
   assert.equal(confirmEntities(hass, [floor]).has("cover.rollo"), false);
   floor.openings = [o("w1", { confirm: true })];
   assert.equal(confirmEntities(hass, [floor]).has("cover.rollo"), true);
+});
+
+test("motion, occupancy and presence sensors send out waves; a door contact or a switch does not (#886)", () => {
+  const st = (entity_id: string, device_class?: string) => ({ entity_id, attributes: device_class ? { device_class } : {} });
+  for (const dc of ["motion", "occupancy", "presence"]) assert.equal(sensesPresence(st("binary_sensor.flur", dc)), true, dc);
+  assert.equal(sensesPresence(st("binary_sensor.tuer", "door")), false);
+  assert.equal(sensesPresence(st("binary_sensor.flur")), false);
+  assert.equal(sensesPresence(st("sensor.flur_motion", "motion")), false);
+  assert.equal(sensesPresence(undefined), false);
+});
+
+test("a roof window marked 'ask first' puts its blind on the confirm list (#1425)", () => {
+  const hass = hassWith();
+  const w = { id: "rw", face: "s0", u: 1, v: 1, cover: "cover.dachrollo", window: "cover.dachfenster" };
+  assert.equal(confirmEntities(hass, [], [w]).has("cover.dachrollo"), false);
+  const out = confirmEntities(hass, [], [{ ...w, confirm: true }]);
+  assert.equal(out.has("cover.dachrollo"), true);
+  // the window motor is not the blind: it switches as before
+  assert.equal(out.has("cover.dachfenster"), false);
 });
 
 test("an access point is online, offline or unknown by what its status entity says (D582)", () => {

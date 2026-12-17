@@ -12,7 +12,7 @@ from typing import Any
 
 import voluptuous as vol
 
-from .packs import MAX_PLAN_ITEMS, PLAN_ITEM_SCHEMA
+from .packs import MAX_PLAN_ITEMS, PLAN_ITEM_SCHEMA, mesh_budget
 
 MAX_FLOORS = 20
 MAX_ROOMS = 200
@@ -98,6 +98,8 @@ ROOM_SCHEMA = vol.Schema(
             None, vol.All([vol.Any(None, vol.All(str, vol.Length(max=16)))], vol.Length(max=MAX_POINTS))
         ),
         vol.Optional("wall_color"): vol.Any(None, vol.All(str, vol.Length(max=16))),
+        # colour of the room's floor over its material (homely styles, None = the material's own)
+        vol.Optional("floor_color"): vol.Any(None, vol.All(str, vol.Length(max=16))),
         # thickness of the wall on each edge in m (None = the building's exterior / interior thickness)
         vol.Optional("wall_thickness"): vol.All(
             [vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=0.02, max=1.5)))],
@@ -324,6 +326,8 @@ FURNITURE_SCHEMA = vol.Schema(
         vol.Optional("fan"): vol.Any(None, vol.All(str, vol.Length(max=255))),
         # mirrored left-right
         vol.Optional("mirror", default=False): bool,
+        # stays whole in the cut view (a tall piece is not cut off with the walls)
+        vol.Optional("uncut"): bool,
         # awning: the fabric's fall (degrees), the valance, a position sensor, its run time and the other direction
         vol.Optional("awning_pitch", default=None): vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=0, max=80))),
         vol.Optional("awning_valance", default=True): bool,
@@ -837,7 +841,7 @@ FLOOR_SCHEMA = vol.Schema(
 )
 
 
-# the styles' text settings: the house's plan for day, evening and night, a helper entity, the facade colour
+# the styles' text settings: the house's plan for day, evening and night, a helper entity, the facade and roof colour
 _STYLE_TEXTS: dict[Any, Any] = {
     vol.Optional(key): vol.Any(None, vol.All(str, vol.Length(max=64)))
     for key in (
@@ -849,6 +853,7 @@ _STYLE_TEXTS: dict[Any, Any] = {
         "style_night_at",
         "style_entity",
         "facade_color",
+        "roof_color",
     )
 }
 
@@ -906,7 +911,7 @@ def _plan_items(items: dict[str, Any]) -> dict[str, Any]:
     """Check the items a plan carries itself; each is kept under its own id, without the format's empty defaults."""
     out = {}
     for key, raw in items.items():
-        item = PLAN_ITEM_SCHEMA(raw)
+        item = mesh_budget(PLAN_ITEM_SCHEMA(raw))
         if item["id"] != key:
             raise vol.Invalid("a plan item is kept under its own id")
         # hundreds of parts: what a part does not do (no outline, no glow, no screen) need not be stored with each

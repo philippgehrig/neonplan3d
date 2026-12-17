@@ -11,7 +11,7 @@ import { fitParts } from "../pack-scale.ts";
 import { hasLiveParts, liveKey, type PartBind } from "../live-parts.ts";
 import { binColors, binShape, householdCountry, mailboxShape, type BinShape, type MailboxShape } from "../household.ts";
 import type { Floor } from "../model.ts";
-import { ALWAYS, DEG, EDGE_TOP, GeoBuffer, LineBuffer, pushLoft, pushLyingCyl, pushPrism, pushSlab, shade } from "./geo.ts";
+import { ALWAYS, DEG, EDGE_TOP, GeoBuffer, LineBuffer, pushLoft, pushLyingCyl, pushMesh, pushPrism, pushSlab, shade } from "./geo.ts";
 import { hexColor, naturalPalette, palette } from "./palette.ts";
 import { finishTargetOf, finishTargets } from "../finishes.ts";
 
@@ -97,16 +97,22 @@ function finishColors(f: Pick<Furniture, "finish">, always = false): Partial<Rec
 
 /**
  * A finish colour as the homely styles can show it. They turn the neon palette's dark navy leftovers neutral grey
- * (theme.ts: blue far over red and green, and dark), and with the shading towards the floor a blue finish fell into
- * that rule on some faces only – a blue drawer front grey beside its blue side (#1175). A finish that blue gets just
- * enough green that the rule never takes it, however dark a face is shaded; other colours stay exactly as they are.
+ * (theme.ts: blue far over red and green, green not below red, and dark), and with the shading towards the floor a
+ * blue finish fell into that rule on some faces only – a blue drawer front grey beside its blue side (#1175). The navy
+ * leftovers all have at least as much green as red, and a violet (more red than green) is no leftover (#1429). A
+ * finish the rule would take gets the smaller of two nudges out of it, however dark a face is shaded: red one step
+ * above green, or green up to two thirds of blue. The latter alone turned a deep blue teal (#1429); a greyish blue
+ * needs only a little green. Every other colour stays exactly as it is.
  */
 export function finishSafe(hex: number | null): number | null {
   if (hex === null) return null;
   // linear colours, as the shader sees them
   const c = new Color(hex);
-  if (!(c.b > c.r * 2 && c.b > c.g * 1.5) || c.b >= 0.5) return hex;
-  return new Color(c.r, Math.min(1, (c.b / 1.5) * 1.02), c.b).getHex();
+  if (!(c.b > c.r * 2 && c.b > c.g * 1.5 && c.g >= c.r) || c.b >= 0.5) return hex;
+  const redUp = (hex & 0x00ffff) | (Math.min(255, ((hex >> 8) & 0xff) + 1) << 16);
+  const greenUp = new Color(c.r, Math.min(1, (c.b / 1.5) * 1.02), c.b).getHex();
+  const dist = (h: number) => Math.hypot(((h >> 16) & 0xff) - ((hex >> 16) & 0xff), ((h >> 8) & 0xff) - ((hex >> 8) & 0xff), (h & 0xff) - (hex & 0xff));
+  return dist(redUp) <= dist(greenUp) ? redUp : greenUp;
 }
 
 /**
@@ -142,12 +148,18 @@ class Builder {
   }
 
   /** The same buffers with the local coordinates turned by `deg` around (cx, cz): turned parts of pack items. */
-  rotated(cx: number, cz: number, deg: number): Builder {
+  rotated(cx: number, cz: number, deg: number, kx = 1, kz = 1): Builder {
     const a = deg * DEG;
     const c = Math.cos(a);
     const s = Math.sin(a);
     const tf = this.tf;
-    return new Builder(this.buf, this.lines, (x, z) => tf(cx + (x - cx) * c - (z - cz) * s, cz + (x - cx) * s + (z - cz) * c));
+    // `kx`, `kz`: what a metre here was in the item's own size. The part turns there and is stretched with the item
+    // afterwards, so a stair's turned winder treads stay inside a footprint of another shape (#1462)
+    return new Builder(this.buf, this.lines, (x, z) => {
+      const dx = (x - cx) * kx;
+      const dz = (z - cz) * kz;
+      return tf(cx + (dx * c - dz * s) / kx, cz + (dx * s + dz * c) / kz);
+    });
   }
 
   /** Axis-aligned box in local coordinates; `edges` draws its outline. */
@@ -195,6 +207,30 @@ class Builder {
       this.lines.seg(far(a), far(b), edges, ALWAYS);
       this.lines.seg(a, far(a), edges, ALWAYS);
     });
+  }
+
+  /**
+   * A free shape: the points `m.v` (16-bit fractions of the box from (x0, y0, z0), `sx`, `sy`, `sz` in size) with the
+   * triangles `m.i`; `edges` draws its creases and open rims.
+   */
+  mesh(m: MeshData, x0: number, sx: number, y0: number, sy: number, z0: number, sz: number, side: number, top = side, edges: Color | null = null): void {
+    if (sx < 1e-4 || sy < 1e-4 || sz < 1e-4) return;
+    const n = m.v.length / 3;
+    const pos = new Float32Array(n * 3);
+    for (let j = 0; j < n; j++) {
+      const p = this.tf(x0 + (m.v[j * 3] / 65535) * sx, z0 + (m.v[j * 3 + 2] / 65535) * sz);
+      pos[j * 3] = p[0];
+      pos[j * 3 + 1] = y0 + (m.v[j * 3 + 1] / 65535) * sy;
+      pos[j * 3 + 2] = p[1];
+    }
+    pushMesh(this.buf, pos, m.i, side, top, this.mirrored);
+    if (!edges) return;
+    const e = meshCreases(m, sx, sy, sz);
+    for (let j = 0; j + 1 < e.length; j += 2) {
+      const a = e[j] * 3;
+      const b = e[j + 1] * 3;
+      this.lines.seg([pos[a], pos[a + 1], pos[a + 2]], [pos[b], pos[b + 1], pos[b + 2]], edges, ALWAYS);
+    }
   }
 
   /** Box with bevelled top and bottom edges (cushions, mattresses, arm rests). */
@@ -258,6 +294,96 @@ class Builder {
 }
 
 /** Whether a plan transform mirrors (its determinant is negative). */
+/** A mesh part's shape as numbers (PackPart.mesh), with its creases for the size they were last asked for. */
+interface MeshData {
+  v: Uint16Array;
+  i: Uint16Array;
+  creases?: { key: string; pairs: number[] };
+}
+
+const meshes = new WeakMap<object, MeshData | null>();
+
+function words(b64: string): Uint16Array | null {
+  let bin: string;
+  try {
+    bin = atob(b64);
+  } catch {
+    return null;
+  }
+  if (bin.length % 6) return null;
+  const out = new Uint16Array(bin.length / 2);
+  for (let j = 0; j < out.length; j++) out[j] = bin.charCodeAt(j * 2) | (bin.charCodeAt(j * 2 + 1) << 8);
+  return out;
+}
+
+/** A mesh part's points and triangles (null: not readable, or a triangle names a point that is not there). */
+export function meshOf(mesh: { v: string; i: string }): MeshData | null {
+  const known = meshes.get(mesh);
+  if (known !== undefined) return known;
+  let out: MeshData | null = null;
+  if (typeof mesh.v === "string" && typeof mesh.i === "string") {
+    const v = words(mesh.v);
+    const i = words(mesh.i);
+    if (v && i && v.length && i.length) {
+      const n = v.length / 3;
+      let ok = true;
+      for (let j = 0; j < i.length && ok; j++) ok = i[j] < n;
+      if (ok) out = { v, i };
+    }
+  }
+  meshes.set(mesh, out);
+  return out;
+}
+
+/** Cosine of the angle between two faces from which their shared edge is drawn (a crease). */
+const CREASE = Math.cos(38 * DEG);
+
+/** The edges of a mesh worth a line: creases and open rims, as pairs of point numbers (for a box of this size). */
+function meshCreases(m: MeshData, sx: number, sy: number, sz: number): number[] {
+  const key = `${sx.toFixed(3)}/${sy.toFixed(3)}/${sz.toFixed(3)}`;
+  if (m.creases?.key === key) return m.creases.pairs;
+  const { v, i } = m;
+  const nrm = new Float32Array(i.length);
+  for (let t = 0; t < i.length; t += 3) {
+    const a = i[t] * 3;
+    const b = i[t + 1] * 3;
+    const c = i[t + 2] * 3;
+    const ux = (v[b] - v[a]) * sx;
+    const uy = (v[b + 1] - v[a + 1]) * sy;
+    const uz = (v[b + 2] - v[a + 2]) * sz;
+    const wx = (v[c] - v[a]) * sx;
+    const wy = (v[c + 1] - v[a + 1]) * sy;
+    const wz = (v[c + 2] - v[a + 2]) * sz;
+    const nx = uy * wz - uz * wy;
+    const ny = uz * wx - ux * wz;
+    const nz = ux * wy - uy * wx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nrm[t] = nx / l;
+    nrm[t + 1] = ny / l;
+    nrm[t + 2] = nz / l;
+  }
+  // edge -> the first triangle on it (-1 once a second one came and the edge is settled)
+  const first = new Map<number, number>();
+  const pairs: number[] = [];
+  for (let t = 0; t < i.length; t += 3) {
+    for (let e = 0; e < 3; e++) {
+      const a = i[t + e];
+      const b = i[t + ((e + 1) % 3)];
+      if (a === b) continue;
+      const id = a < b ? a * 65536 + b : b * 65536 + a;
+      const other = first.get(id);
+      if (other === undefined) first.set(id, t);
+      else if (other >= 0) {
+        first.set(id, -1);
+        if (nrm[t] * nrm[other] + nrm[t + 1] * nrm[other + 1] + nrm[t + 2] * nrm[other + 2] < CREASE) pairs.push(a, b);
+      }
+    }
+  }
+  for (const [id, t] of first) if (t >= 0) pairs.push(Math.floor(id / 65536), id % 65536);
+  m.creases = { key, pairs };
+  return pairs;
+}
+
 function tfMirrors(tf: Tf): boolean {
   const o = tf(0, 0);
   const ex = tf(1, 0);
@@ -997,7 +1123,8 @@ function bathtub(b: Builder, w: number, d: number, h: number): void {
   b.box(-w / 2, w / 2, h - 0.02, h, d / 2 - rim, d / 2, C.whiteTop);
   b.box(-w / 2, -w / 2 + rim, h - 0.02, h, -d / 2 + rim, d / 2 - rim, C.whiteTop);
   b.box(w / 2 - rim, w / 2, h - 0.02, h, -d / 2 + rim, d / 2 - rim, C.whiteTop);
-  b.box(-w / 2 + rim, w / 2 - rim, h - 0.03, h - 0.02, -d / 2 + rim, d / 2 - rim, C.glass, C.glass, EDGE_GLOW);
+  // the water stands a few millimetres above the tub's own top inside the rim: level with it, the two flickered as the view turned (#1465)
+  b.box(-w / 2 + rim, w / 2 - rim, h - 0.03, h - 0.014, -d / 2 + rim, d / 2 - rim, C.glass, C.glass, EDGE_GLOW);
   b.cyl(-w / 2 + 0.04, 0, 0.02, h, h + 0.12, C.metal, C.metal, 8);
 }
 
@@ -1028,7 +1155,8 @@ function wc(b: Builder, w: number, d: number, h: number): void {
 function washbasin(b: Builder, w: number, d: number, h: number): void {
   cabinet(b, w, d - 0.02, h - 0.12, w > 0.8 ? 2 : 1, h - 0.3);
   b.box(-w / 2, w / 2, h - 0.12, h, -d / 2, d / 2, C.white, C.whiteTop, EDGE_FURN);
-  b.box(-w / 2 + 0.07, w / 2 - 0.07, h - 0.005, h, -d / 2 + 0.12, d / 2 - 0.06, C.glass, C.glass, EDGE_GLOW);
+  // a few millimetres proud of the top, as in the tub (#1465)
+  b.box(-w / 2 + 0.07, w / 2 - 0.07, h - 0.005, h + 0.006, -d / 2 + 0.12, d / 2 - 0.06, C.glass, C.glass, EDGE_GLOW);
   b.cyl(0, -d / 2 + 0.06, 0.018, h, h + 0.2, C.metal, C.metal, 8);
   // mirror above
   b.box(-w / 2 + 0.04, w / 2 - 0.04, h + 0.35, h + 1.0, -d / 2, -d / 2 + 0.02, C.glass, C.glass, EDGE_GLOW);
@@ -2053,8 +2181,15 @@ function packModel(
     // "glow" lines are as bright as the wall lines, so a pack item can be drawn like the walls
     const edges = p.edges === "glow" ? EDGE_TOP : p.edges === "faint" ? EDGE_FAINT : p.edges ? EDGE_FURN : null;
     // a turned part draws through a builder whose coordinates turn around the part's centre
-    const bb = p.rot ? b.rotated(p.x * w, p.z * d, p.rot) : b;
-    if (p.shape === "poly" && (p.pts?.length ?? 0) >= 3) {
+    // (a part that keeps its measure when the item is resized turns as it is)
+    const bb = p.rot ? (p.fix ? b.rotated(p.x * w, p.z * d, p.rot) : b.rotated(p.x * w, p.z * d, p.rot, item.size[0] / w, item.size[1] / d)) : b;
+    const mesh = p.shape === "mesh" && p.mesh ? meshOf(p.mesh) : null;
+    if (mesh) {
+      // a free shape in the part's own box
+      bb.mesh(mesh, (p.x - p.w / 2) * w, p.w * w, y0, y1 - y0, (p.z - p.d / 2) * d, p.d * d, side, top, edges);
+    } else if (p.shape === "mesh") {
+      // (a shape that cannot be read draws nothing rather than a box the size of the whole item)
+    } else if (p.shape === "poly" && (p.pts?.length ?? 0) >= 3) {
       // a polygon in the part's own box (fractions of it), pushed along its axis: up (a plate), across x or along z
       const X = (a: number) => (p.x + a * p.w) * w;
       const Z = (c: number) => (p.z + c * p.d) * d;

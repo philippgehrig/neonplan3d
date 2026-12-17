@@ -4,6 +4,76 @@ All notable changes to NeonPlan 3D. The full notes in German and English are on 
 [releases page](https://github.com/Mastershort/neonplan3d/releases). Ideas and votes:
 [Discussions → Ideas](https://github.com/Mastershort/neonplan3d/discussions/categories/ideas).
 
+## 4.3.0
+
+Your own furniture: the furniture workshop takes 3D models of your own (GLB files) – a thank-you to everyone with the Supporter Pass, who wished for it most. For everyone: furniture that snaps to its neighbours, tall pieces that stay whole in the cut view, and fixes from your reports.
+
+### New
+- **Furniture workshop: own models (Supporter Pass, beta).** The new workshop kit *Own models* loads a 3D model as a GLB file, makes it light enough for wall tablets (about 3,000 triangles instead of hundreds of thousands) and puts it into your plan as a piece of furniture, in the file's colours or in those of your style. The file is read in the browser and does not leave your computer. All your models are kept in one overview with preview pictures. It comes with the Supporter Pass and needs NeonPlan 4.3.
+- **Furniture snaps to its neighbours:** a piece you drag sits flush against the one beside it, without a gap or an overlap, or in line with it, as soon as a side comes within a few centimetres. It works for pieces standing square to the plan; Alt moves freely, as with the wall snap. Idea from Hnners' fork.
+- **Keep whole in the cut view:** a tick in the form of a piece taller than the cut height. A tall wardrobe or a stair is then not cut off with the walls. Off by default, so nothing changes in existing plans. Idea from Hnners' fork.
+- **Packs and modules: free shapes.** A part of a pack item can be a free shape of points and triangles (`mesh`) besides boxes, cylinders, lofts and outlines; an item holds at most 12,000 triangles. Outlines follow its creases.
+
+### Improved
+- **Furniture workshop: small pieces fill the preview.** The 3D preview of a workshop page comes as close as its piece is small (a vase, a lamp), instead of showing it as a dot from 8 metres away. It keeps the angle you turned it to.
+
+### Fixed
+- **Turned stair treads ran through the walls:** in a pack item placed at another shape than its own (a U-stair made wider and much shorter, for example), parts set at an angle – the winder treads of a turn – kept their own length and stuck out of the footprint, through the room walls. They are now stretched and squeezed with the item and stay inside it (#1462, thanks adegruijl).
+- **Water in the bathtub and washbasin flickered white:** in the homely styles the water surface lay level with the white top beneath it, so patches of it turned white as the view turned. The water now stands a few millimetres higher (#1465, thanks chrisboyle).
+- **An own floor colour changed the floor's structure:** in the homely styles the planks, tile joints or fine grain of a floor were read from its colour, so a room painted dark lost its planks or tiles and looked like carpet. A room's floor now takes its structure from its covering, and the colour only tints it. Floors without an own colour look as before (#1466, thanks daene85).
+
+## 4.2.0
+
+Plan on two screens: the editor on one, your house in 3D in a window of its own on the other. Plus roof and floor colours, an own tap per device on a card, and fixes from your reports.
+
+### New
+- **3D in its own window, for a second screen:** in the editor, **3D in its own window** (next to 3D beside) opens the 3D view in a browser window of its own, with a full-screen button and the choice between tall walls and the cut; it shows only the house, without Home Assistant's sidebar. Every change in the plan shows there at once, even before saving; what you choose in the plan is marked there without moving the camera, and items and devices can be tapped and dragged there too. Nothing changes for anyone who does not open it.
+- **An own tap and long press per device on a card:** `device_actions` in the card's YAML gives a device its own action for a tap or a long press – open a dashboard, the details of another entity, a service, a DOM event, or nothing at all. Left out, everything stays as it was (#1227, thanks bpaludo; wish #1172).
+- **Robot vacuums that clean by area:** a robot whose rooms are mapped to Home Assistant areas can be a room's cleaning itself; it then cleans the room's area (room panel and voice). When a robot is mapped to the room's area and the field is empty, the editor suggests it; a choice already made is never changed (#1209, thanks bscholer).
+- **Traditional Chinese:** NeonPlan now speaks Traditional Chinese (zh-Hant, also for Taiwan, Hong Kong and Macau) instead of showing the Simplified texts (#1279, thanks ZiegerJheng).
+- **The panel opens where you left it:** each device remembers the floor plan or the property view it showed last (a link still comes first), and in the phone view the floor plans and the property are chosen under More (#1447, thanks ManuelHecht).
+- **Motion sensors send out waves:** a motion, occupancy or presence sensor no longer glows like a lamp while it senses someone; waves run out from its symbol instead (a steady ring on the tablet quality level). Idea from vinimeca, voted in discussion #886.
+- **"Ask before switching" for roof window blinds:** like a wall window's blind, a roof window's blind can ask first in the quick menu and the room panel, and a swipe on its marker no longer moves it (discussion #1425).
+- **Roof and floor colours:** in the homely styles the roof takes a colour of its own (⚙ Settings → 🎨 Styles → Roof, next to the facade), and every room can colour its floor over its material, with the material's pattern still showing (room form → Floor colour). Gables now take the facade colour too. The neon look is unchanged. Wished for in discussions #1108, #1211, #1343, #1278 and #1091.
+
+### Fixed
+- **Dormer front stayed dark:** the front and sides of a dormer did not turn to glass like the outer walls when facing the camera, so its window showed no room behind it. They now fade like the other outer walls (#1431, thanks pzehnter-lab).
+- **Gutter line through an Erker:** where a flat-roofed Erker juts out of a sloped roof, the main roof's eave line and edge strip ran straight through it. They now stop at the Erker on both sides (#1385, thanks RobertSorgenfrei).
+- **Editor stopped with "Maximum call stack size exceeded":** a solar field with an enormous number of modules (from a plan made elsewhere) overflowed the stack each time it was drawn. A field now keeps at most 40 rows of 60 modules wherever it comes from, as the form already allowed.
+- **The property missed a building after a restart:** a floor plan that failed to load while the page started (the connection still settling) was not asked for again, so the property view could stay without it. It is now asked again up to five times (#1447, thanks ManuelHecht).
+- **Shadow floating above a sunken piece:** a piece set below the floor (a podium used as a retaining wall in the garden, for example) left its soft shadow at floor level, hanging in the air above it. The shadow now lies where the piece stands (#1461, thanks daene85).
+- **Modules during the time travel:** a module that had to load while the time travel ran (the picture frames, for example) did not load until it ended – the time travel's read-only Home Assistant refused to hand out module code. Reading a module's code is allowed now.
+
+### Changed
+- **Slovak and Chinese texts:** Slovak corrections and the Slovak texts for the actions (#1418, thanks Bearstorm), and the Simplified Chinese text for "Reload screens" (#1414, thanks felix-windsor).
+- **Manual:** at the Tablet quality level the 3D view draws no camera fields of view; High shows them again (#1437, thanks fischerbe).
+- **For modules:** a module may now bring the time travel. When one does, it starts in place of the built-in time travel; when it is missing or fails to start, the built-in one runs as before, so nothing changes for anyone. A module may also bring the live screens (the app's colour and cover on a TV, picture rules): the 3D view asks it what a screen shows, and when it is missing, throws or answers out of shape the built-in live screens answer instead. The browser console (F12) tells once per page when the time travel or the live screens come from a module.
+- **Help improve NeonPlan:** the optional diagnostics also tell, for packs with a module, their release and whether an admin approved the code.
+- **The 3D view loads a little less at start:** the walk through the house, the winter parts (snow, fairy lights, firework) and the pool water now load the first time a house needs them.
+- **NeonPlan has its own forum:** questions and ideas now go to the [NeonPlan Community](https://community.neonplan.app) – answers stay findable, the solution is marked, ideas can be voted on, and English and German posts are translated automatically. The help buttons in the editor and on the Extensions page, the README, the manual and the issue chooser point there. Bugs still go to GitHub issues.
+
+## 4.1.2
+
+Four fixes: the wall tablet keeps the floor you tapped, set points stay out of room temperatures, blue and violet keep their colour, and inner doors no longer count as open to the outside.
+
+### Fixed
+- **Wall tablet jumped back after waking:** since 4.0.8 the card shows the house at once after the screen woke, but Home Assistant can rebuild the dashboard more than once then – each time with a new card that started over from its start view, so a floor tapped in between was lost and a tap could seem to do nothing. A card put up by such a rebuild now carries on with the floor and room of the card it replaces (#1386, thanks skywalker0403 and LortusX).
+- **Room temperature mixed with the set point:** KNX gives a room's set point as a temperature sensor of its area, so the automatic room climate showed the mean of actual and set temperature. Sensors named as a set point (Soll…, setpoint, target) no longer count automatically; chosen by hand in the room they still do (#1433, thanks cb85de).
+- **Blue and violet finishes came out teal:** to stay out of the homely styles' rule that greys the neon look's dark navy leftovers, a dark blue or violet finish was given a lot of green. Violet is now left out of that rule and keeps its exact colour, and a deep blue only gets the smallest nudge out of it, so it stays blue (#1429, thanks AxelBlomTH).
+- **An inner door counted as open to the outside:** the leave check listed a bedroom door left open, and the window watch warned of the cold about a sliding door between the living room and the conservatory. NeonPlan now tells modules whether a door or window leads outside (in an outer wall, or a free wall with rooms on one side only); both modules use it from their next release (#1440, thanks TRusselo; #1439, thanks kex75).
+
+### For modules
+- Each opening from `host.openings()` carries `exterior` (false between two rooms); missing on older versions, so a module treats it as outside.
+
+## 4.1.1
+
+The trial card now shows right after the update – plus two fixes.
+
+### Fixed
+- **Trial card missing after the update to 4.1:** the extensions page shows what the last daily check with the shop brought, and that check waited up to a day after the update – so the trial was not offered yet. A shop answer from before 4.1 is now renewed a few minutes after the start, and the card appears at once. Already on 4.1.0? Tap *Check now* next to your key. Without a connected key the box *Free customer account* now also mentions the trial.
+- **Walls under a flat or parapet roof:** where such a roof lies lower than the floor's ceiling, the walls under it ended 14 cm below the roof and a strip of air showed between wall and roof. They now reach up to the roof slab (#1404, thanks murilokasper).
+- **Time travel showed 0 W at night:** a meter whose name contains "Standort" (the site, as Tesla and some inverters name their grid sensor) was taken for a place and left out of the past, so without sun and battery the house's consumption dropped to 0. A sensor with a unit or a state class now always counts as a meter (#1406, thanks 1970lexi; cause found by vavallee).
+
 ## 4.1.0
 
 Try all extensions free for 7 days – started in NeonPlan, without payment details.

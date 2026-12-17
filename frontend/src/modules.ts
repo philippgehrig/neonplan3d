@@ -5,6 +5,8 @@
 import type { Building, Floor, Furniture, OutdoorArea, PoolPipe, PoolPort, Room, Vec2 } from "./model.ts";
 import type { PackItem } from "./packs.ts";
 import type { PipePlanner } from "./pipe-planner.ts";
+import type { ScreensLive } from "./screens-live.ts";
+import type { StartOptions, TimeTravelSession } from "./timetravel/types.ts";
 import type { HomeAssistant } from "./types.ts";
 
 export type { PipePlanner, WallSpec } from "./pipe-planner.ts";
@@ -113,6 +115,11 @@ export interface SpokenOpening {
   /** As the 3D view shows it: standing open (a sash, a door, a garage door), or only tilted. */
   open: boolean;
   tilted: boolean;
+  /**
+   * Whether it leads outside: it sits in an outer wall (or is a roof window). False for a door or window between two
+   * rooms or in a free wall (4.1.2); missing from older hosts, so a module treats undefined as outside.
+   */
+  exterior?: boolean;
 }
 
 /** What a module may ask the host for. */
@@ -120,6 +127,11 @@ export interface ModuleHost {
   api: typeof MODULE_API;
   /** What the stage can do beyond api 1: 2 = pictures on screen faces, pop-ups, uploaded pictures (NeonPlan 3.0.6). */
   stage?: number;
+  /**
+   * The part shapes this NeonPlan draws beyond box, cyl, loft and poly ("mesh" since 4.3). A module that makes items
+   * of such parts asks first: an older NeonPlan draws a plain box in their place.
+   */
+  shapes?: readonly string[];
   hass(): HomeAssistant;
   building(): Building | null;
   /** The language of the user ("de", "en-GB" …). */
@@ -620,6 +632,16 @@ export interface NeonModule {
   pools?(host: ModuleHost): SpokenPool[];
   /** The module's pop-ups (opened by a tap on a `screen` piece, or by the module through `host.openPopup`). */
   popups?(host: ModuleHost): ModulePopup[];
+  /**
+   * The time travel, when a module brings it: started in its place of the host's own bundle (which stays as the
+   * fallback while it ships with the host – a module that fails to start leaves the time travel to it).
+   */
+  timeTravel?: { startTimeTravel(opts: StartOptions): TimeTravelSession };
+  /**
+   * "Bildschirme live", when a module brings it: what a screen shows beyond lit or dark (app colour, cover, picture
+   * rules). The host draws it; its own stays the fallback while it ships with the host (screens-live.ts).
+   */
+  screens?: ScreensLive;
 }
 
 interface Loaded {
@@ -813,6 +835,42 @@ export function modulePools(host: ModuleHost): SpokenPool[] {
 /** The pipe rules of the first module that has them (null: no module draws pipes). */
 export function modulePipeRules(): PipeRules | null {
   for (const m of loaded.values()) if (m.module.pipes) return m.module.pipes;
+  return null;
+}
+
+/** Settles once the modules being loaded right now are there (or failed); at once when none is on its way. */
+export async function modulesLoading(): Promise<void> {
+  if (loading.size) await Promise.all(loading.values());
+}
+
+/** What a module took over from the core, told once per page in the console (F12) – to see that the module runs. */
+const told = new Set<string>();
+function tellUse(m: Loaded, what: string): void {
+  const key = `${m.id}:${what}`;
+  if (told.has(key)) return;
+  told.add(key);
+  console.info(`NeonPlan 3D: ${what} from module ${m.id} (release ${m.release})`);
+}
+
+/** The time travel a loaded module brings (the first one), null when none does. */
+export function moduleTimeTravel(): NonNullable<NeonModule["timeTravel"]> | null {
+  for (const m of loaded.values())
+    if (typeof m.module.timeTravel?.startTimeTravel === "function") {
+      tellUse(m, "time travel");
+      return m.module.timeTravel;
+    }
+  return null;
+}
+
+/** "Bildschirme live" a loaded module brings (the first one), null when none does. */
+export function moduleScreensLive(): ScreensLive | null {
+  for (const m of loaded.values()) {
+    const s = m.module.screens;
+    if (s && typeof s.mediaScreen === "function" && typeof s.pictureRule === "function") {
+      tellUse(m, "live screens");
+      return s;
+    }
+  }
   return null;
 }
 

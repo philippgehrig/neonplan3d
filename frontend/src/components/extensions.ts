@@ -197,8 +197,8 @@ export class Extensions extends LitElement {
         <div class="fp3d-ext-actions">
           <a class="fp3d-btn fp3d-primary" href=${shopUrl(this.hass?.language)} target="_blank" rel="noopener">${this.t("ext_shop")}</a>
           <a class="fp3d-btn" href="https://github.com/Mastershort/neonplan3d/issues/new/choose" target="_blank" rel="noopener">🐞 ${this.t("help_issue")}</a>
-          <a class="fp3d-btn" href="https://github.com/Mastershort/neonplan3d/discussions/categories/ideas" target="_blank" rel="noopener">💡 ${this.t("help_idea")}</a>
-          <a class="fp3d-btn" href="https://discord.gg/SSdVVFsev7" target="_blank" rel="noopener">💬 ${this.t("help_discord")}</a>
+          <a class="fp3d-btn" href="https://community.neonplan.app/c/ideas" target="_blank" rel="noopener">💡 ${this.t("help_idea")}</a>
+          <a class="fp3d-btn" href="https://community.neonplan.app" target="_blank" rel="noopener">💬 ${this.t("help_discord")}</a>
           <a class="fp3d-btn" href=${manualUrl(this.hass?.language, "extensions")} target="_blank" rel="noopener">📖 ${this.t("manual")}</a>
         </div>
       </header>
@@ -232,7 +232,8 @@ export class Extensions extends LitElement {
 
   /**
    * No key here yet: what a free customer account brings (the fun packs, the free modules, the taster packs with the
-   * newsletter) and the way to one – about two in three installations have none. Gone once a key is entered.
+   * newsletter, the 7-day trial of all extensions) and the way to one – about two in three installations have none.
+   * Gone once a key is entered.
    */
   private renderAccount() {
     if (!this.isAdmin || !this._license || this._license.active) return nothing;
@@ -245,6 +246,7 @@ export class Extensions extends LitElement {
         <a class="fp3d-btn fp3d-primary" style="text-decoration:none" href=${registerUrl(lang)} target="_blank" rel="noopener">${fitText(lang, "account_button")}</a>
       </div>
       <p class="fp3d-sub">${fitText(lang, "account_have")}</p>
+      <p class="fp3d-sub">${fitText(lang, "account_trial")}</p>
     </section>`;
   }
 
